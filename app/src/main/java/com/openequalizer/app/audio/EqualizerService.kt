@@ -20,7 +20,6 @@ import com.openequalizer.app.MainActivity
 import com.openequalizer.app.R
 import com.openequalizer.app.data.PresetRepository
 import com.openequalizer.app.dsp.DynamicsDspEngine
-import com.openequalizer.app.model.EqPreset
 import com.openequalizer.app.model.EqState
 import com.openequalizer.app.model.OutputRoute
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,9 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 object EqualizerController {
     private val _state = MutableStateFlow(EqState())
     val state: StateFlow<EqState> = _state.asStateFlow()
-
-    private val _presets = MutableStateFlow<List<EqPreset>>(emptyList())
-    val presets: StateFlow<List<EqPreset>> = _presets.asStateFlow()
 
     private var repo: PresetRepository? = null
     private var engine: DynamicsDspEngine? = null
@@ -46,7 +42,6 @@ object EqualizerController {
         val repository = repo ?: PresetRepository(context.applicationContext).also { repo = it }
         engine = dspEngine
         onStateChanged = notificationCallback
-        _presets.value = repository.getAllPresets()
         val loaded = repository.loadState()
         _state.value = loaded
         dspEngine.applyState(loaded)
@@ -57,7 +52,6 @@ object EqualizerController {
         if (repo == null) {
             val repository = PresetRepository(context.applicationContext)
             repo = repository
-            _presets.value = repository.getAllPresets()
             _state.value = repository.loadState()
         }
     }
@@ -71,75 +65,14 @@ object EqualizerController {
         onStateChanged?.invoke(_state.value)
     }
 
-    fun applyPreset(preset: EqPreset) {
-        updateState { current ->
-            current.copy(
-                bandsDb = preset.bandsDb,
-                bassBoost = preset.bassBoost,
-                clarity = preset.clarity,
-                dynamicBoost = preset.dynamicBoost,
-                preampDb = preset.preampDb,
-                activePresetId = preset.id
-            )
-        }
-    }
-
-    fun saveCustomPreset(name: String) {
-        val repository = repo ?: return
-        val current = _state.value
-        val id = "custom_${System.currentTimeMillis()}"
-        val preset = EqPreset(
-            id = id,
-            name = name.trim(),
-            isBuiltIn = false,
-            bandsDb = current.bandsDb,
-            bassBoost = current.bassBoost,
-            clarity = current.clarity,
-            dynamicBoost = current.dynamicBoost,
-            preampDb = current.preampDb
-        )
-        repository.saveCustomPreset(preset)
-        _presets.value = repository.getAllPresets()
-        updateState { it.copy(activePresetId = id) }
-    }
-
-    fun deleteCustomPreset(id: String) {
-        val repository = repo ?: return
-        repository.deleteCustomPreset(id)
-        _presets.value = repository.getAllPresets()
-        if (_state.value.activePresetId == id) {
-            _presets.value.firstOrNull()?.let { applyPreset(it) }
-        }
-    }
-
     fun onOutputDeviceChanged(route: OutputRoute, deviceName: String) {
         val current = _state.value
         if (current.currentRoute == route && current.currentDeviceName == deviceName) return
-
-        var next = current.copy(
+        val next = current.copy(
             currentRoute = route,
             currentDeviceName = deviceName
         )
-
-        if (current.autoSwitchByDevice && current.currentRoute != route) {
-            val targetPresetId = current.routePresets[route]
-            val targetPreset = _presets.value.find { it.id == targetPresetId }
-            if (targetPreset != null) {
-                next = next.copy(
-                    bandsDb = targetPreset.bandsDb,
-                    bassBoost = targetPreset.bassBoost,
-                    clarity = targetPreset.clarity,
-                    dynamicBoost = targetPreset.dynamicBoost,
-                    preampDb = targetPreset.preampDb,
-                    activePresetId = targetPreset.id
-                )
-            }
-        }
-
         _state.value = next
-        repo?.saveState(next)
-        engine?.applyState(next)
-        syncMeta()
         onStateChanged?.invoke(_state.value)
     }
 
@@ -225,10 +158,8 @@ class EqualizerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_TOGGLE_EQ -> {
-                EqualizerController.updateState { it.copy(enabled = !it.enabled) }
-            }
+        if (intent?.action == ACTION_TOGGLE_EQ) {
+            EqualizerController.updateState { it.copy(enabled = !it.enabled) }
         }
         return START_STICKY
     }
@@ -251,7 +182,7 @@ class EqualizerService : Service() {
                 it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
         }
         if (bt != null) {
-            val name = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth Audio"
+            val name = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
             EqualizerController.onOutputDeviceChanged(OutputRoute.BLUETOOTH, name)
             return
         }
@@ -268,7 +199,7 @@ class EqualizerService : Service() {
             return
         }
 
-        EqualizerController.onOutputDeviceChanged(OutputRoute.SPEAKER, "Altavoz del teléfono")
+        EqualizerController.onOutputDeviceChanged(OutputRoute.SPEAKER, "Altavoz")
     }
 
     private fun createNotificationChannel() {
@@ -278,7 +209,7 @@ class EqualizerService : Service() {
             "OpenEqualizer DSP",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Mantiene el ecualizador de 10 bandas activo en segundo plano"
+            description = "Mantiene el ecualizador de 10 bandas activo"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -304,12 +235,10 @@ class EqualizerService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val presetName = EqualizerController.presets.value
-            .find { it.id == state.activePresetId }?.name ?: "Personalizado"
         val statusText = if (state.enabled) {
-            "Activo • $presetName (${state.currentDeviceName})"
+            "Activo • ${state.currentDeviceName}"
         } else {
-            "En pausa • Toca para reactivar"
+            "En pausa"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

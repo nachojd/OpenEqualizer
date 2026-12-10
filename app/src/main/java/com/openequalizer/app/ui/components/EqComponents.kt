@@ -3,22 +3,18 @@ package com.openequalizer.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,11 +40,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openequalizer.app.dsp.EqMath
 import com.openequalizer.app.ui.theme.StudioColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
 fun FrequencyCurveCanvas(
-    effectiveGains: List<Float>,
+    bandsDb: List<Float>,
     enabled: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -57,34 +54,30 @@ fun FrequencyCurveCanvas(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(92.dp)
+            .height(74.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(StudioColors.Background)
+            .background(StudioColors.Surface)
             .border(1.dp, StudioColors.Border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         val w = size.width
         val h = size.height
         val midY = h / 2f
 
-        // Subtle grid lines (+6, 0, -6 dB)
-        listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
-            val y = h * fraction
-            drawLine(
-                color = if (fraction == 0.5f) StudioColors.Border.copy(alpha = 0.9f)
-                else StudioColors.Border.copy(alpha = 0.4f),
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = if (fraction == 0.5f) 1.5f else 1f
-            )
-        }
+        // 0 dB center reference line
+        drawLine(
+            color = StudioColors.Border,
+            start = Offset(0f, midY),
+            end = Offset(w, midY),
+            strokeWidth = 1.5f
+        )
 
-        if (effectiveGains.size < 2) return@Canvas
+        if (bandsDb.size < 2) return@Canvas
 
-        val points = effectiveGains.mapIndexed { idx, db ->
-            val x = idx.toFloat() / (effectiveGains.size - 1) * w
-            val normalized = (db / EqMath.MAX_EFFECTIVE_DB).coerceIn(-1f, 1f)
-            val y = midY - normalized * (h * 0.44f)
+        val points = bandsDb.mapIndexed { idx, db ->
+            val x = idx.toFloat() / (bandsDb.size - 1) * w
+            val normalized = (db / EqMath.MAX_BAND_DB).coerceIn(-1f, 1f)
+            val y = midY - normalized * (h * 0.42f)
             Offset(x, y)
         }
 
@@ -100,8 +93,8 @@ fun FrequencyCurveCanvas(
 
         val fillPath = Path().apply {
             addPath(strokePath)
-            lineTo(points.last().x, h)
-            lineTo(points.first().x, h)
+            lineTo(points.last().x, midY)
+            lineTo(points.first().x, midY)
             close()
         }
 
@@ -109,7 +102,7 @@ fun FrequencyCurveCanvas(
             path = fillPath,
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    lineColor.copy(alpha = if (enabled) 0.28f else 0.10f),
+                    lineColor.copy(alpha = if (enabled) 0.22f else 0.08f),
                     Color.Transparent
                 )
             )
@@ -118,13 +111,13 @@ fun FrequencyCurveCanvas(
         drawPath(
             path = strokePath,
             color = lineColor,
-            style = Stroke(width = 3.5f, cap = StrokeCap.Round)
+            style = Stroke(width = 3.2f, cap = StrokeCap.Round)
         )
 
         points.forEach { pt ->
             drawCircle(
                 color = lineColor,
-                radius = 4f,
+                radius = 3.5f,
                 center = pt
             )
         }
@@ -132,170 +125,121 @@ fun FrequencyCurveCanvas(
 }
 
 @Composable
-fun VerticalBandFader(
+fun HorizontalBandRow(
     label: String,
     valueDb: Float,
+    minDb: Float = EqMath.MIN_BAND_DB,
+    maxDb: Float = EqMath.MAX_BAND_DB,
     enabled: Boolean,
+    accentColor: Color = StudioColors.Cyan,
     onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    onReset: () -> Unit
 ) {
-    var trackHeightPx by remember { mutableFloatStateOf(1f) }
-    val activeColor = if (enabled) StudioColors.Cyan else StudioColors.TextMuted
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    val activeColor = if (enabled) accentColor else StudioColors.TextMuted
+    val rounded = (valueDb * 2f).roundToInt() / 2f
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val rounded = (valueDb * 2f).roundToInt() / 2f
-        val text = if (rounded > 0f) "+${formatDb(rounded)}" else formatDb(rounded)
-
         Text(
-            text = text,
-            color = if (rounded == 0f) StudioColors.TextMuted else activeColor,
-            fontSize = 10.sp,
+            text = label,
+            color = StudioColors.TextPrimary,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            maxLines = 1
+            modifier = Modifier.width(46.dp)
         )
-
-        Spacer(modifier = Modifier.height(6.dp))
 
         Box(
             modifier = Modifier
-                .width(28.dp)
-                .height(168.dp)
-                .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                .pointerInput(enabled) {
+                .weight(1f)
+                .height(36.dp)
+                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(enabled, minDb, maxDb) {
                     detectTapGestures { offset ->
-                        val fraction = 1f - (offset.y / trackHeightPx).coerceIn(0f, 1f)
-                        val db = EqMath.MIN_BAND_DB + fraction * (EqMath.MAX_BAND_DB - EqMath.MIN_BAND_DB)
-                        onValueChange(((db * 2f).roundToInt() / 2f))
+                        val fraction = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                        val db = minDb + fraction * (maxDb - minDb)
+                        onValueChange(((db * 2f).roundToInt() / 2f).coerceIn(minDb, maxDb))
                     }
                 }
-                .pointerInput(enabled) {
-                    detectDragGestures { change, _ ->
+                .pointerInput(enabled, minDb, maxDb) {
+                    detectHorizontalDragGestures { change, _ ->
                         change.consume()
-                        val fraction = 1f - (change.position.y / trackHeightPx).coerceIn(0f, 1f)
-                        val db = EqMath.MIN_BAND_DB + fraction * (EqMath.MAX_BAND_DB - EqMath.MIN_BAND_DB)
-                        onValueChange(((db * 2f).roundToInt() / 2f))
+                        val fraction = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
+                        val db = minDb + fraction * (maxDb - minDb)
+                        onValueChange(((db * 2f).roundToInt() / 2f).coerceIn(minDb, maxDb))
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val trackW = 5.dp.toPx()
-                val centerX = size.width / 2f
-                val topPad = 8.dp.toPx()
-                val usableH = size.height - topPad * 2f
-                val midY = topPad + usableH / 2f
+                val padX = 10.dp.toPx()
+                val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+                val centerY = size.height / 2f
+                val trackH = 5.dp.toPx()
 
                 // Track background
                 drawRoundRect(
                     color = StudioColors.Border,
-                    topLeft = Offset(centerX - trackW / 2f, topPad),
-                    size = Size(trackW, usableH),
-                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                    topLeft = Offset(padX, centerY - trackH / 2f),
+                    size = Size(usableW, trackH),
+                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
                 )
 
                 // Zero dB tick
+                val zeroFraction = ((0f - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
+                val zeroX = padX + zeroFraction * usableW
                 drawLine(
-                    color = StudioColors.TextMuted.copy(alpha = 0.45f),
-                    start = Offset(centerX - 8.dp.toPx(), midY),
-                    end = Offset(centerX + 8.dp.toPx(), midY),
+                    color = StudioColors.TextMuted.copy(alpha = 0.55f),
+                    start = Offset(zeroX, centerY - 7.dp.toPx()),
+                    end = Offset(zeroX, centerY + 7.dp.toPx()),
                     strokeWidth = 1.5f
                 )
 
-                val norm = ((valueDb - EqMath.MIN_BAND_DB) /
-                    (EqMath.MAX_BAND_DB - EqMath.MIN_BAND_DB)).coerceIn(0f, 1f)
-                val thumbY = topPad + (1f - norm) * usableH
+                val norm = ((valueDb - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
+                val thumbX = padX + norm * usableW
 
-                // Active fill from 0 dB center to thumb
-                val fillTop = minOf(midY, thumbY)
-                val fillH = kotlin.math.abs(thumbY - midY)
-                if (fillH > 1f) {
+                // Active fill from 0 dB to thumb
+                val fillLeft = minOf(zeroX, thumbX)
+                val fillW = abs(thumbX - zeroX)
+                if (fillW > 1f) {
                     drawRoundRect(
-                        color = activeColor.copy(alpha = 0.85f),
-                        topLeft = Offset(centerX - trackW / 2f, fillTop),
-                        size = Size(trackW, fillH),
-                        cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                        color = activeColor.copy(alpha = 0.9f),
+                        topLeft = Offset(fillLeft, centerY - trackH / 2f),
+                        size = Size(fillW, trackH),
+                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
                     )
                 }
 
-                // Thumb
-                drawRoundRect(
+                // Thumb circle
+                drawCircle(
                     color = if (enabled) StudioColors.TextPrimary else StudioColors.TextMuted,
-                    topLeft = Offset(centerX - 10.dp.toPx(), thumbY - 5.dp.toPx()),
-                    size = Size(20.dp.toPx(), 10.dp.toPx()),
-                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                    radius = 8.dp.toPx(),
+                    center = Offset(thumbX, centerY)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.width(6.dp))
 
+        val dbText = when {
+            rounded > 0f -> "+${formatDb(rounded)}"
+            else -> formatDb(rounded)
+        }
         Text(
-            text = label,
-            color = StudioColors.TextMuted,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-fun StudioMacroSlider(
-    title: String,
-    subtitle: String,
-    valueText: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    accentColor: Color = StudioColors.Cyan,
-    onValueChange: (Float) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(StudioColors.Background)
-            .border(1.dp, StudioColors.Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = title,
-                    color = StudioColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = subtitle,
-                    color = StudioColors.TextMuted,
-                    fontSize = 11.sp
-                )
-            }
-            Text(
-                text = valueText,
-                color = accentColor,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = StudioColors.TextPrimary,
-                activeTrackColor = accentColor,
-                inactiveTrackColor = StudioColors.Border
-            )
+            text = "$dbText dB",
+            color = if (rounded == 0f) StudioColors.TextMuted else activeColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End,
+            modifier = Modifier
+                .width(52.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onReset)
+                .padding(vertical = 4.dp)
         )
     }
 }

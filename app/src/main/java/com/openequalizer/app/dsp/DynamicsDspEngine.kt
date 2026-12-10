@@ -4,8 +4,9 @@ import android.media.audiofx.DynamicsProcessing
 import com.openequalizer.app.model.EqState
 
 /**
- * Manages Android DynamicsProcessing instances across the global output mix (session 0)
- * and any player-specific audio sessions reported via AudioEffect broadcasts.
+ * Clean, distortion-free 10-band DSP engine using Android DynamicsProcessing.
+ * Uses only Pre-EQ (10 bands), automatic negative input gain (headroom), and a
+ * transparent safety limiter — no aggressive multiband compression.
  */
 class DynamicsDspEngine {
 
@@ -54,11 +55,10 @@ class DynamicsDspEngine {
         val existing = effects[sessionId]
         if (existing == null) {
             val created = runCatching {
-                val config = buildConfig()
-                DynamicsProcessing(0, sessionId, config)
+                DynamicsProcessing(0, sessionId, buildConfig())
             }.onFailure { err ->
                 if (sessionId == 0) {
-                    lastError = "DSP sesión global: ${err.message ?: err.javaClass.simpleName}"
+                    lastError = "DSP: ${err.message ?: err.javaClass.simpleName}"
                 }
             }.getOrNull() ?: return
 
@@ -72,70 +72,50 @@ class DynamicsDspEngine {
     private fun buildConfig(): DynamicsProcessing.Config {
         return DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-            2, // stereo channels
+            2, // stereo
             true,
             EqMath.BAND_COUNT,
-            true,
-            3, // 3-band multiband compressor (Low, Mid, High)
+            false, // MBC disabled for clean, artifact-free audio
+            0,
             false,
             0,
-            true // Limiter
+            true // Transparent safety limiter
         ).build()
     }
 
     private fun updateEffectParams(dp: DynamicsProcessing, state: EqState) {
         runCatching {
-            val effectiveGains = EqMath.computeEffectiveBandGains(
-                bandsDb = state.bandsDb,
-                bassBoost = state.bassBoost,
-                clarity = state.clarity,
-                preampDb = state.preampDb
+            val gains = EqMath.normalizeBands(state.bandsDb)
+            val inputGainDb = EqMath.computeInputGainDb(
+                bandsDb = gains,
+                preampDb = state.preampDb,
+                autoHeadroom = state.autoHeadroom
             )
 
-            // 10-band Pre-EQ
+            // Apply automatic headroom + preamp before EQ to prevent digital clipping
+            dp.setInputGainAllChannelsTo(inputGainDb)
+
+            // 10-band Pre-EQ with proper upper cutoff frequencies
             val eq = DynamicsProcessing.Eq(true, true, EqMath.BAND_COUNT)
             for (i in 0 until EqMath.BAND_COUNT) {
                 val band = DynamicsProcessing.EqBand(
                     true,
-                    EqMath.BAND_FREQUENCIES_HZ[i],
-                    effectiveGains[i]
+                    EqMath.BAND_CUTOFF_FREQUENCIES_HZ[i],
+                    gains[i]
                 )
                 eq.setBand(i, band)
             }
             dp.setPreEqAllChannelsTo(eq)
 
-            // 3-band Multiband Compressor (FxSound Dynamic Boost)
-            val (preGain, postGain, ratio) = EqMath.computeMbcParams(state.dynamicBoost)
-            val mbcActive = state.dynamicBoost > 0.02f
-            val mbc = DynamicsProcessing.Mbc(true, mbcActive, 3)
-            val cutoffs = listOf(250f, 3500f, 20000f)
-            for (i in 0 until 3) {
-                val band = DynamicsProcessing.MbcBand(
-                    mbcActive,
-                    cutoffs[i],
-                    6f,      // attackTime ms
-                    120f,    // releaseTime ms
-                    ratio,   // ratio
-                    -18f,    // threshold dB
-                    4f,      // kneeWidth dB
-                    -90f,    // noiseGateThreshold dB
-                    1.0f,    // expanderRatio
-                    preGain, // preGain dB
-                    postGain // postGain dB
-                )
-                mbc.setBand(i, band)
-            }
-            dp.setMbcAllChannelsTo(mbc)
-
-            // Soft Limiter to prevent clipping when boosting bass/treble
+            // Gentle transparent safety limiter (only catches stray peaks above -0.5 dBFS)
             val limiter = DynamicsProcessing.Limiter(
                 true,
-                state.limiterEnabled,
+                true,
                 0,
-                1f,     // attackTime ms
-                60f,    // releaseTime ms
-                10f,    // ratio
-                -1.0f,  // threshold dB
+                5f,     // attackTime ms
+                100f,   // releaseTime ms
+                4f,     // gentle ratio
+                -0.5f,  // threshold dB
                 0f      // postGain dB
             )
             dp.setLimiterAllChannelsTo(limiter)

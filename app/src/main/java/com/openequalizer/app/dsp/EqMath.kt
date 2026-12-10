@@ -4,12 +4,16 @@ object EqMath {
     const val BAND_COUNT = 10
     const val MIN_BAND_DB = -12f
     const val MAX_BAND_DB = 12f
-    const val MIN_EFFECTIVE_DB = -15f
-    const val MAX_EFFECTIVE_DB = 15f
+    const val MIN_PREAMP_DB = -12f
+    const val MAX_PREAMP_DB = 6f
 
-    val BAND_FREQUENCIES_HZ = listOf(
-        31f, 62f, 125f, 250f, 500f,
-        1000f, 2000f, 4000f, 8000f, 16000f
+    /**
+     * Upper cutoff frequencies (geometric midpoints between standard 10-band centers:
+     * 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz) as required by Android DynamicsProcessing.EqBand.
+     */
+    val BAND_CUTOFF_FREQUENCIES_HZ = listOf(
+        44f, 88f, 177f, 354f, 707f,
+        1414f, 2828f, 5657f, 11314f, 20000f
     )
 
     val BAND_LABELS = listOf(
@@ -17,51 +21,35 @@ object EqMath {
         "1K", "2K", "4K", "8K", "16K"
     )
 
-    private val BASS_WEIGHTS = listOf(
-        6.0f, 4.5f, 2.0f, 0.5f, 0f,
-        0f, 0f, 0f, 0f, 0f
-    )
-
-    private val CLARITY_WEIGHTS = listOf(
-        0f, 0f, 0f, 0f, 0f,
-        0.5f, 2.0f, 3.5f, 5.0f, 4.5f
-    )
-
     fun clampBandDb(value: Float): Float = value.coerceIn(MIN_BAND_DB, MAX_BAND_DB)
 
-    fun clampUnit(value: Float): Float = value.coerceIn(0f, 1f)
+    fun clampPreampDb(value: Float): Float = value.coerceIn(MIN_PREAMP_DB, MAX_PREAMP_DB)
 
     /**
-     * Combines the 10-band graphic EQ with FxSound-inspired Bass Boost,
-     * Clarity (high-mid/treble presence), and master preamp gain.
+     * Returns clean clamped band gains (-12..+12 dB).
      */
-    fun computeEffectiveBandGains(
-        bandsDb: List<Float>,
-        bassBoost: Float,
-        clarity: Float,
-        preampDb: Float
-    ): List<Float> {
-        val bass = clampUnit(bassBoost)
-        val clr = clampUnit(clarity)
-        val preamp = clampBandDb(preampDb)
-
-        return List(BAND_COUNT) { index ->
-            val base = bandsDb.getOrElse(index) { 0f }
-            val bassAdd = BASS_WEIGHTS[index] * bass
-            val clarityAdd = CLARITY_WEIGHTS[index] * clr
-            (base + bassAdd + clarityAdd + preamp).coerceIn(MIN_EFFECTIVE_DB, MAX_EFFECTIVE_DB)
+    fun normalizeBands(bandsDb: List<Float>): List<Float> {
+        return List(BAND_COUNT) { idx ->
+            clampBandDb(bandsDb.getOrElse(idx) { 0f })
         }
     }
 
     /**
-     * Returns (preGainDb, postGainDb, ratio) for the 3-band multiband compressor
-     * to emulate FxSound's Dynamic Boost punch without harsh clipping.
+     * Computes input gain in dB to prevent digital clipping on 0 dBFS mastered audio.
+     * When autoHeadroom is enabled, subtracts the highest positive band boost so the
+     * loudest boosted frequency never exceeds 0 dBFS (plus any manual preamp offset).
      */
-    fun computeMbcParams(dynamicBoost: Float): Triple<Float, Float, Float> {
-        val dyn = clampUnit(dynamicBoost)
-        val preGain = dyn * 3.0f
-        val postGain = dyn * 2.5f
-        val ratio = 1.0f + dyn * 2.5f
-        return Triple(preGain, postGain, ratio)
+    fun computeInputGainDb(
+        bandsDb: List<Float>,
+        preampDb: Float,
+        autoHeadroom: Boolean
+    ): Float {
+        val safePreamp = clampPreampDb(preampDb)
+        val maxBoost = if (autoHeadroom) {
+            normalizeBands(bandsDb).maxOrNull()?.coerceAtLeast(0f) ?: 0f
+        } else {
+            0f
+        }
+        return (safePreamp - maxBoost).coerceIn(-18f, 6f)
     }
 }
